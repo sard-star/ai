@@ -1,0 +1,5 @@
+# Linux 中文字体：disaster_detect.py 会查找 wqy-microhei
+fonts-wqy-microhei
+# OpenCV headless 运行所需的基础库
+libgl1
+libglib2.0-0

@@ -1,0 +1,35 @@
+# ===== 安全：密钥与环境变量绝不入库 =====
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# ===== 大数据集 / Parquet（本地训练用，不上云）=====
+yolo_dataset/
+dataset_local/
+GVLM_data/
+*.parquet
+0000*.parquet
+
+# ===== 大权重（超过演示需要，排除）=====
+weights/
+*.pth.bak
+runs/
+*.pt.bak
+
+# ===== Python 缓存 =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ===== 编辑器 / 系统 =====
+.idea/
+.vscode/
+.DS_Store
+*.log
+
+# ===== 本地数据库运行态（云端自动重建）=====
+*.db-wal
+*.db-shm
