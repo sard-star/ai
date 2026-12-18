@@ -100,7 +100,40 @@ if _SERVICES_OK:
     except Exception:
         pass
 
-plt.rcParams["font.sans-serif"] = ["SimHei", "Microsoft YaHei", "DejaVu Sans"]
+def _setup_chinese_font():
+    """跨平台探测并注册中文字体，避免 matplotlib 图表中文显示为方块。
+
+    云端 Streamlit（Linux）安装的是 fonts-wqy-microhei，字体家族名为
+    "WenQuanYi Micro Hei"；本地 Windows 多为 SimHei / Microsoft YaHei。
+    按优先级找到第一个真实存在的字体并设为默认；找不到时强制注册 wqy 文件。
+    """
+    from matplotlib import font_manager as fm
+    candidates = [
+        "WenQuanYi Micro Hei", "WenQuanYi Zen Hei",
+        "Noto Sans CJK SC", "Source Han Sans CN",
+        "SimHei", "Microsoft YaHei", "PingFang SC", "Arial Unicode MS",
+    ]
+    installed = {f.name for f in fm.fontManager.ttflist}
+    for name in candidates:
+        if name in installed:
+            plt.rcParams["font.sans-serif"] = [name, "DejaVu Sans"]
+            return name
+    # 兜底：直接注册系统里的 wqy 字体文件（Debian/Ubuntu 路径）
+    import glob as _glob
+    for pat in ["/usr/share/fonts/**/wqy-microhei.ttc",
+                "/usr/share/fonts/**/wqy-zenhei.ttc",
+                "/usr/share/fonts/**/NotoSansCJK*.ttc"]:
+        for p in _glob.glob(pat, recursive=True):
+            try:
+                fm.fontManager.addfont(p)
+                fam = fm.FontProperties(fname=p).get_name()
+                plt.rcParams["font.sans-serif"] = [fam, "DejaVu Sans"]
+                return fam
+            except Exception:
+                continue
+    return None
+
+_SETUP_FONT_NAME = _setup_chinese_font()
 plt.rcParams["axes.unicode_minus"] = False
 
 # =============================================================================
@@ -703,6 +736,16 @@ elif page == "险情检测":
               "YOLO 识别火焰 / 烟雾 / 人员 / 各类车辆，支持图片与视频；彩色中文标注 + 告警研判。",
               _badges_for_page())
 
+    with st.expander("🛠️ 检测框不准 / 误报怎么办？点开看调参建议", expanded=False):
+        st.markdown(
+            "**检测框乱、把浓烟当成火焰、重复框**，几乎都是阈值调太低造成的，按下面调即可：\n\n"
+            "| 现象 | 原因 | 怎么调 |\n"
+            "|---|---|---|\n"
+            "| 浓烟/云被当成火焰、框很多很乱 | 置信度太低 | 把**置信度阈值调到 0.25~0.40** |\n"
+            "| 同一个目标出现好几个重叠框 | IOU 太低 | 把 **IOU 阈值调回 0.45 左右** |\n"
+            "| 真有小火苗却没框出来 | 置信度太高 | 适当**调低置信度**到 0.20 左右 |\n\n"
+            "💡 本模型只认识 6 类：**火焰、烟雾、人员、大型车辆、小型车辆、两轮车**——"
+            "它**没有学过'积水/洪水'这一类**，所以它不会框出'水'。想检测积水需要用图像分类页（ResNet18）。")
     try:
         bundle = dd.load_detector() if dd is not None else None
         device_det = dd.resolve_device() if dd is not None else "cpu"
@@ -738,8 +781,20 @@ elif page == "险情检测":
         cc, rr = st.columns([1, 1.5])
         with cc:
             img_file = st.file_uploader("上传现场图片", type=["jpg", "jpeg", "png"], key="det_img")
-            conf_img = st.slider("置信度阈值", 0.01, 0.99, 0.25, 0.01, key="det_conf_img")
-            iou_img = st.slider("IOU 阈值", 0.01, 0.99, 0.45, 0.01, key="det_iou_img")
+            conf_img = st.slider(
+                "置信度阈值（Confidence）—— 目标'有多像'才算数",
+                0.01, 0.99, 0.25, 0.01, key="det_conf_img",
+                help="模型判定一个目标时的把握程度门槛。调低→更灵敏但误报多（如把浓烟当火焰）；"
+                     "调高→更严格但可能漏检。推荐 0.25~0.40。")
+            st.caption(f"📌 当前值 **{conf_img:.2f}**：模型只有把握超过 {conf_img*100:.0f}% 才画出框。"
+                       f"值越低越灵敏、误报越多；越高越严格、越容易漏。推荐 0.25~0.40。")
+            iou_img = st.slider(
+                "IOU 阈值 —— 重叠框'合并'的严格程度",
+                0.01, 0.99, 0.45, 0.01, key="det_iou_img",
+                help="IOU 衡量两个框的重叠比例，用于去掉重复框。调低→重叠框更容易被合并成一个；"
+                     "调高→保留更多框。一般保持默认即可。")
+            st.caption(f"📌 当前值 **{iou_img:.2f}**：两个框重叠超过 {iou_img*100:.0f}% 就视为同一个目标、"
+                       f"只保留一个。一般保持默认 0.45，改动主要影响重复框多少。")
             btn = st.button("开始检测", type="primary", use_container_width=True)
         with rr:
             if btn and img_file is not None:
@@ -790,8 +845,14 @@ elif page == "险情检测":
         cv1, cv2 = st.columns([1, 1.5])
         with cv1:
             vid_file = st.file_uploader("上传视频", type=["mp4", "avi", "mov"], key="det_vid")
-            conf_vid = st.slider("置信度阈值", 0.01, 0.99, 0.25, 0.01, key="det_conf_vid")
-            iou_vid = st.slider("IOU 阈值", 0.01, 0.99, 0.45, 0.01, key="det_iou_vid")
+            conf_vid = st.slider("置信度阈值 —— 目标'有多像'才算数", 0.01, 0.99, 0.25, 0.01,
+                                 key="det_conf_vid",
+                                 help="把握程度门槛。低→灵敏误报多，高→严格易漏检。推荐 0.25~0.40。")
+            st.caption(f"📌 当前 {conf_vid:.2f}：把握超过 {conf_vid*100:.0f}% 才画框，越低越灵敏。推荐 0.25~0.40。")
+            iou_vid = st.slider("IOU 阈值 —— 重叠框合并严格程度", 0.01, 0.99, 0.45, 0.01,
+                                key="det_iou_vid",
+                                help="两个框重叠多少算同一个目标，用于去重复框。一般保持默认。")
+            st.caption(f"📌 当前 {iou_vid:.2f}：重叠超 {iou_vid*100:.0f}% 合并为一个框。一般保持默认 0.45。")
             btn_vid = st.button("开始检测视频", type="primary", use_container_width=True)
         with cv2:
             if btn_vid and vid_file is not None and dd is not None:
@@ -828,7 +889,10 @@ elif page == "险情检测":
                 st.session_state.cam_on = False
                 st.rerun()
             shot = st.camera_input("拍照检测", key="det_cam_shot")
-            conf_cam = st.slider("置信度阈值", 0.01, 0.99, 0.25, 0.01, key="det_conf_cam")
+            conf_cam = st.slider("置信度阈值 —— 目标'有多像'才算数", 0.01, 0.99, 0.25, 0.01,
+                                 key="det_conf_cam",
+                                 help="把握程度门槛。低→灵敏误报多，高→严格易漏检。推荐 0.25~0.40。")
+            st.caption(f"📌 当前 {conf_cam:.2f}：把握超过 {conf_cam*100:.0f}% 才画框，越低越灵敏。推荐 0.25~0.40（IOU 固定 0.45）。")
             if shot is not None:
                 image = Image.open(shot).convert("RGB")
                 with st.spinner("检测中…"):
@@ -858,9 +922,15 @@ elif page == "摄像头":
                 ui.badge(("灾害模型：" if bundle.is_disaster else "通用模型：") + bundle.status_text(),
                          "ok" if bundle.can_detect_disaster else "warn")
 
-            with st.expander("⚙️ 检测参数", expanded=True):
-                conf_rt = st.slider("置信度阈值", 0.01, 0.99, 0.25, 0.01, key="cam_conf")
-                iou_rt = st.slider("IOU 阈值", 0.01, 0.99, 0.45, 0.01, key="cam_iou")
+            with st.expander("⚙️ 检测参数（置信度 / IOU 说明）", expanded=True):
+                st.caption("**置信度阈值**：模型判定目标'有多像'的把握门槛，越低越灵敏、误报越多（如把浓烟当火焰），推荐 0.25~0.40。"
+                           "**IOU 阈值**：两个框重叠多少算同一个目标、用于去重复框，一般保持默认 0.45。")
+                conf_rt = st.slider("置信度阈值 —— 目标'有多像'才算数", 0.01, 0.99, 0.25, 0.01,
+                                    key="cam_conf", help="把握程度门槛。低→灵敏误报多，高→严格易漏检。推荐 0.25~0.40。")
+                st.caption(f"📌 当前 {conf_rt:.2f}：把握超过 {conf_rt*100:.0f}% 才画框。推荐 0.25~0.40。")
+                iou_rt = st.slider("IOU 阈值 —— 重叠框合并严格程度", 0.01, 0.99, 0.45, 0.01,
+                                   key="cam_iou", help="两个框重叠多少算同一个，用于去重复框。一般保持默认。")
+                st.caption(f"📌 当前 {iou_rt:.2f}：重叠超 {iou_rt*100:.0f}% 合并为一个框。一般保持默认 0.45。")
 
             col_cam, col_show = st.columns([1, 1.4])
             with col_cam:
