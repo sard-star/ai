@@ -222,6 +222,66 @@ def clear_detector_cache():
 # =============================================================================
 # 三、核心推理
 # =============================================================================
+
+# ---- 颜色二次判别（视觉后处理，弥补 YOLO 对"浓烟/明火"场景的误判）----
+# 思路：YOLO 负责"哪里有个目标"，颜色判别负责"这个目标到底是车还是烟/火"。
+# 森林火灾航拍图里浓烟常被 YOLO 误判成"大型车辆"，用 HSV 颜色统计可纠正。
+_FIRE_H_LO, _FIRE_H_HI = 0, 30          # 火焰/明火：橙红色相（含 170+ 的红）
+_SMOKE_S_MAX = 85                       # 烟雾：低饱和
+_SMOKE_V_MIN = 100                      # 烟雾：中高亮度
+
+
+def _smoke_fire_masks(image_rgb: np.ndarray):
+    """返回 (fire_mask, smoke_mask)，均为 uint8 的 0/1 图。"""
+    bgr = cv2.cvtColor(np.asarray(image_rgb), cv2.COLOR_RGB2BGR)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    fire = (((H <= _FIRE_H_LO + 30) | (H >= 170)) & (S >= 110) & (V >= 150)).astype(np.uint8)
+    smoke = ((S <= _SMOKE_S_MAX) & (V >= _SMOKE_V_MIN) & (V <= 250)).astype(np.uint8)
+    return fire, smoke
+
+
+def refine_by_color(image_rgb: np.ndarray, dets: list[dict], enabled: bool = True) -> list[dict]:
+    """
+    用颜色特征复核 YOLO 结果：
+      被判成"车辆/人员"但框内其实是浓烟/明火的 —— 改判为烟雾/火焰。
+    只纠正"疑似灾情"框，不新增框（避免把天空灰云误判成烟），不改动正常车辆。
+    """
+    if not enabled or dets is None:
+        return dets
+    try:
+        h, w = np.asarray(image_rgb).shape[:2]
+        fire_m, smoke_m = _smoke_fire_masks(image_rgb)
+        out: list[dict] = []
+
+        for d in dets:
+            cls = d.get("cls", "")
+            x1, y1, x2, y2 = [int(v) for v in d.get("xyxy", [0, 0, 0, 0])]
+            x1, y1 = max(0, x1), max(0, y1)
+            x2, y2 = min(w, x2), min(h, y2)
+            new_cls, new_cn = cls, d.get("cn", cls)
+
+            # 只复核"车辆/人员"这类最容易被浓烟误判的框
+            if cls in ("large vehicle", "small vehicle", "two-wheeler", "person") and x2 > x1 and y2 > y1:
+                f_ratio = float(fire_m[y1:y2, x1:x2].mean())
+                s_ratio = float(smoke_m[y1:y2, x1:x2].mean())
+                if f_ratio >= 0.08:
+                    new_cls, new_cn = "fire", "火焰"
+                elif s_ratio >= 0.38:
+                    new_cls, new_cn = "smoke", "烟雾"
+
+            nd = dict(d)
+            nd["cls"], nd["cn"] = new_cls, new_cn
+            if new_cls != cls:
+                nd["conf"] = max(float(d.get("conf", 0.0)), 0.55)
+                nd["by_color"] = True
+            out.append(nd)
+
+        return out
+    except Exception:
+        return dets
+
+
 def predict_boxes(bundle: ModelBundle, image_rgb: np.ndarray, conf: float = 0.25, iou: float = 0.45,
                   imgsz: int = 640, device: str | None = None, keep_coco: bool = False,
                   class_conf_overrides: dict[str, float] | None = None) -> list[dict]:
@@ -263,6 +323,9 @@ def predict_boxes(bundle: ModelBundle, image_rgb: np.ndarray, conf: float = 0.25
             "conf": score,
             "xyxy": [int(v) for v in box.xyxy[0].tolist()],
         })
+
+    # 颜色二次判别：纠正"浓烟被当成车辆""明火漏检"等误判
+    dets = refine_by_color(image_rgb, dets, enabled=True)
     return dets
 
 
