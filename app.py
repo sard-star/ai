@@ -469,38 +469,12 @@ elif page == "城市内涝":
         ui.section("逻辑回归 · 积水风险二分类", "🧮")
         if _SERVICES_OK:
             try:
-                ready = svc_reg.is_logistic_ready()
-                lc1, lc2 = st.columns([3, 1])
-                with lc1:
-                    ui.badge("模型调用状态：" + ("已训练并保存" if ready else "尚未训练"), "ok" if ready else "warn")
-                with lc2:
-                    if st.button("训练 / 重训", use_container_width=True, type="primary"):
-                        try:
-                            with st.spinner("训练中…"):
-                                _d = svc_regression.load_urban_data()
-                                _m, _met, _ = svc_regression.train_logistic_regression(_d)
-                                svc_reg.save_logistic_model(_m, _met)
-                            st.session_state.pop("lr_metrics", None)
-                            st.success("已保存 models/logistic_regression.pkl")
-                        except Exception as e:
-                            st.error(f"训练失败：{e}")
-
-                if "lr_metrics" not in st.session_state:
+                # 静默训练模型（不展示训练过程与评估指标），仅用于风险判定
+                if "lr_model" not in st.session_state:
                     _d = svc_regression.load_urban_data()
-                    _m, _met, _ex = svc_regression.train_logistic_regression(_d)
-                    st.session_state["lr_metrics"] = (_m, _met, _ex)
-                m_lr, met_lr, ex_lr = st.session_state["lr_metrics"]
-
-                mc = st.columns(4)
-                with mc[0]:
-                    ui.kpi("准确率", f"{met_lr['accuracy']:.3f}", "", "", "blue")
-                with mc[1]:
-                    ui.kpi("F1", f"{met_lr['f1']:.3f}", "", "", "blue")
-                with mc[2]:
-                    ui.kpi("AUC", f"{met_lr['roc_auc']:.3f}", "", "", "blue")
-                with mc[3]:
-                    ui.kpi("正类占比", f"{met_lr['pos_rate']*100:.2f}", "%", "", "orange")
-                st.caption("标签口径：risk_labels 含 `ponding_hotspot` 视为积水热点（弱监督二分类）。")
+                    _m, _, _ = svc_regression.train_logistic_regression(_d)
+                    st.session_state["lr_model"] = _m
+                m_lr = st.session_state["lr_model"]
 
                 with st.form("lr_predict"):
                     f1, f2 = st.columns(2)
@@ -524,12 +498,6 @@ elif page == "城市内涝":
                     else:
                         ui.alert_bar("LOW", f"判定：非积水热点（概率 {proba:.2%}）",
                                      "当前特征下无明确积水风险，保持常态监控。", "#3B82F6")
-                cm = ex_lr.get("cm") if isinstance(ex_lr, dict) else None
-                if cm:
-                    st.markdown("**混淆矩阵（测试集）**")
-                    st.dataframe(pd.DataFrame(cm, index=["真实:非热点", "真实:热点"],
-                                              columns=["预测:非热点", "预测:热点"]),
-                                 use_container_width=True)
             except Exception as e:
                 st.warning(f"逻辑回归模块不可用：{e}")
         else:
@@ -733,19 +701,9 @@ elif page == "图像分类":
 # =============================================================================
 elif page == "险情检测":
     ui.header("险情目标检测",
-              "YOLO 识别火焰 / 烟雾 / 人员 / 各类车辆，支持图片与视频；彩色中文标注 + 告警研判。",
+              "上传现场图片，YOLO 自动识别火焰 / 烟雾 / 人员 / 各类车辆，并给出告警研判。",
               _badges_for_page())
 
-    with st.expander("🛠️ 检测框不准 / 误报怎么办？点开看调参建议", expanded=False):
-        st.markdown(
-            "**检测框乱、把浓烟当成火焰、重复框**，几乎都是阈值调太低造成的，按下面调即可：\n\n"
-            "| 现象 | 原因 | 怎么调 |\n"
-            "|---|---|---|\n"
-            "| 浓烟/云被当成火焰、框很多很乱 | 置信度太低 | 把**置信度阈值调到 0.25~0.40** |\n"
-            "| 同一个目标出现好几个重叠框 | IOU 太低 | 把 **IOU 阈值调回 0.45 左右** |\n"
-            "| 真有小火苗却没框出来 | 置信度太高 | 适当**调低置信度**到 0.20 左右 |\n\n"
-            "💡 本模型只认识 6 类：**火焰、烟雾、人员、大型车辆、小型车辆、两轮车**——"
-            "它**没有学过'积水/洪水'这一类**，所以它不会框出'水'。想检测积水需要用图像分类页（ResNet18）。")
     try:
         bundle = dd.load_detector() if dd is not None else None
         device_det = dd.resolve_device() if dd is not None else "cpu"
@@ -753,10 +711,8 @@ elif page == "险情检测":
         bundle, device_det = None, "cpu"
 
     if bundle is not None:
-        ui.badge(("灾害模型：" if bundle.is_disaster else "通用模型：") + bundle.status_text(), 
+        ui.badge(("灾害模型：" if bundle.is_disaster else "通用模型：") + bundle.status_text(),
                  "ok" if bundle.can_detect_disaster else "warn")
-        if not bundle.can_detect_disaster:
-            st.warning("当前权重不含火焰/烟雾类别，请到「模型库」查看或重训。")
 
     def run_detect(input_image, conf, iou):
         rgb = np.array(input_image)
@@ -774,166 +730,66 @@ elif page == "险情检测":
             counts[n] = counts.get(n, 0) + 1
         return img, len(r.boxes), counts, None, []
 
-    tab1, tab2, tab3 = st.tabs(["🖼️ 图片检测", "🎥 视频检测", "📷 摄像头抓拍"])
-
-    # --- 图片 ---
-    with tab1:
-        cc, rr = st.columns([1, 1.5])
-        with cc:
-            img_file = st.file_uploader("上传现场图片", type=["jpg", "jpeg", "png"], key="det_img")
-            conf_img = st.slider(
-                "置信度阈值（Confidence）—— 目标'有多像'才算数",
-                0.01, 0.99, 0.25, 0.01, key="det_conf_img",
-                help="模型判定一个目标时的把握程度门槛。调低→更灵敏但误报多（如把浓烟当火焰）；"
-                     "调高→更严格但可能漏检。推荐 0.25~0.40。")
-            st.caption(f"📌 当前值 **{conf_img:.2f}**：模型只有把握超过 {conf_img*100:.0f}% 才画出框。"
-                       f"值越低越灵敏、误报越多；越高越严格、越容易漏。推荐 0.25~0.40。")
-            iou_img = st.slider(
-                "IOU 阈值 —— 重叠框'合并'的严格程度",
-                0.01, 0.99, 0.45, 0.01, key="det_iou_img",
-                help="IOU 衡量两个框的重叠比例，用于去掉重复框。调低→重叠框更容易被合并成一个；"
-                     "调高→保留更多框。一般保持默认即可。")
-            st.caption(f"📌 当前值 **{iou_img:.2f}**：两个框重叠超过 {iou_img*100:.0f}% 就视为同一个目标、"
-                       f"只保留一个。一般保持默认 0.45，改动主要影响重复框多少。")
-            btn = st.button("开始检测", type="primary", use_container_width=True)
-        with rr:
-            if btn and img_file is not None:
-                image = Image.open(img_file).convert("RGB")
-                with st.spinner("模型检测中…"):
-                    ann, cnt, counts, alert, dets = run_detect(image, conf_img, iou_img)
-                st.image(ann, caption="带框检测结果", use_container_width=True)
-                if alert is not None:
-                    ui.alert_bar(alert["code"], alert["title"], alert["advice"], alert["color"])
-                if cnt > 0:
-                    st.markdown("**各类别数量：** " + "　".join(f"{k} × {v}" for k, v in counts.items()))
-                    if st.button("📝 生成研判简报", type="primary", key="brief_btn"):
-                        with st.spinner("AI 撰写中…"):
-                            prompt = (f"你是一个应急指挥部的参谋。刚才无人机回传了一张灾害现场照片，"
-                                      f"AI视觉系统检测出以下目标：{counts}（共计 {cnt} 个险情目标）。"
-                                      "请据此撰写一份《现场灾情初步研判简报》，包含：1.现场概况 2.潜在风险 "
-                                      "3.救援处置建议。200字左右，专业应急术语。")
-                            try:
-                                _gk = st.session_state.get("guest_api_key", "")
-                                _cli = (OpenAI(api_key=_gk, base_url=_secret("BASE_URL", "https://api.deepseek.com"))
-                                        if _gk else client)
-                                if _cli is None:
-                                    st.warning("⚠️ 未配置密钥。请到「智能问答」页顶部的「体验设置」填入你自己的 DeepSeek 密钥，即可生成 AI 简报；视觉检测本身不受影响。")
-                                    st.stop()
-                                res = _cli.chat.completions.create(
-                                    model=_secret("MODEL_NAME", "deepseek-chat"),
-                                    messages=[{"role": "user", "content": prompt}], timeout=20)
-                                brief = res.choices[0].message.content
-                                st.info(brief)
-                                if _SERVICES_OK:
-                                    svc_db.add_advice(brief, basis={"source": "险情检测-图片",
-                                                                    "detections": counts, "count": cnt})
-                                    st.success("✅ 已存入「AI建议与人工决策」，请前往审核。")
-                                    _log_task("detection", {"conf": conf_img, "iou": iou_img},
-                                              {"counts": counts, "count": cnt, "alert": alert["title"]},
-                                              alert["advice"], version_key="yolo")
-                                    # 重新取注册表版本
-                            except Exception as e:
-                                st.error(f"简报生成失败：{e}")
-                else:
-                    st.warning("当前阈值下未检测到目标，请调低置信度阈值。")
-            elif btn and img_file is None:
-                st.error("请先上传图片！")
-
-    # --- 视频 ---
-    with tab2:
-        st.caption("视频逐帧推理较慢，请耐心等待。")
-        cv1, cv2 = st.columns([1, 1.5])
-        with cv1:
-            vid_file = st.file_uploader("上传视频", type=["mp4", "avi", "mov"], key="det_vid")
-            conf_vid = st.slider("置信度阈值 —— 目标'有多像'才算数", 0.01, 0.99, 0.25, 0.01,
-                                 key="det_conf_vid",
-                                 help="把握程度门槛。低→灵敏误报多，高→严格易漏检。推荐 0.25~0.40。")
-            st.caption(f"📌 当前 {conf_vid:.2f}：把握超过 {conf_vid*100:.0f}% 才画框，越低越灵敏。推荐 0.25~0.40。")
-            iou_vid = st.slider("IOU 阈值 —— 重叠框合并严格程度", 0.01, 0.99, 0.45, 0.01,
-                                key="det_iou_vid",
-                                help="两个框重叠多少算同一个目标，用于去重复框。一般保持默认。")
-            st.caption(f"📌 当前 {iou_vid:.2f}：重叠超 {iou_vid*100:.0f}% 合并为一个框。一般保持默认 0.45。")
-            btn_vid = st.button("开始检测视频", type="primary", use_container_width=True)
-        with cv2:
-            if btn_vid and vid_file is not None and dd is not None:
-                t = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
-                t.write(vid_file.read()); t.close()
-                out_path = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4").name
-                bar = st.progress(0, text="处理中…")
-                try:
-                    frame_count, total, hits, alert_frames = dd.process_video_frames(
-                        t.name, out_path, bundle, conf=conf_vid, iou=iou_vid, device=device_det,
-                        progress_cb=lambda f, d, s: bar.progress(min(f, 1.0), text=f"{d}/{s} 帧"))
-                    bar.empty()
-                    st.success(f"完成：{frame_count} 帧，累计检出 {total} 次")
-                    st.video(out_path)
-                    if hits:
-                        st.markdown("**目标累计：** " + "　".join(f"{k}×{v}" for k, v in hits.items()))
-                    if alert_frames:
-                        st.error(f"⚠️ 含火焰/烟雾帧数：{alert_frames}")
-                except Exception as e:
-                    st.error(f"视频处理失败：{e}")
-            elif btn_vid and vid_file is None:
-                st.error("请先上传视频！")
-
-    # --- 摄像头抓拍 ---
-    with tab3:
-        if "cam_on" not in st.session_state:
-            st.session_state.cam_on = False
-        if not st.session_state.cam_on:
-            if st.button("📷 开启摄像头"):
-                st.session_state.cam_on = True
-                st.rerun()
-        else:
-            if st.button("关闭摄像头"):
-                st.session_state.cam_on = False
-                st.rerun()
-            shot = st.camera_input("拍照检测", key="det_cam_shot")
-            conf_cam = st.slider("置信度阈值 —— 目标'有多像'才算数", 0.01, 0.99, 0.25, 0.01,
-                                 key="det_conf_cam",
-                                 help="把握程度门槛。低→灵敏误报多，高→严格易漏检。推荐 0.25~0.40。")
-            st.caption(f"📌 当前 {conf_cam:.2f}：把握超过 {conf_cam*100:.0f}% 才画框，越低越灵敏。推荐 0.25~0.40（IOU 固定 0.45）。")
-            if shot is not None:
-                image = Image.open(shot).convert("RGB")
-                with st.spinner("检测中…"):
-                    ann, cnt, counts, alert, dets = run_detect(image, conf_cam, 0.45)
-                st.image(ann, caption="带框检测结果", use_container_width=True)
-                if alert is not None:
-                    ui.alert_bar(alert["code"], alert["title"], alert["advice"], alert["color"])
-                if cnt > 0:
-                    st.markdown("**各类别数量：** " + "　".join(f"{k} × {v}" for k, v in counts.items()))
-
+    cc, rr = st.columns([1, 1.5])
+    with cc:
+        img_file = st.file_uploader("上传现场图片", type=["jpg", "jpeg", "png"], key="det_img")
+        conf_img = st.slider("置信度阈值（越低越灵敏、越容易出框）", 0.01, 0.99, 0.10, 0.01,
+                             key="det_conf_img", help="把握程度门槛。调低→更容易画出框；调高→更严格。")
+        st.caption(f"当前 {conf_img:.2f}：把握超过 {conf_img*100:.0f}% 就画框。想多检出目标就调低。")
+        iou_img = st.slider("IOU 阈值（重叠框合并，一般保持 0.45）", 0.01, 0.99, 0.45, 0.01,
+                            key="det_iou_img", help="两个框重叠多少算同一个目标，用于去重复框。")
+        btn = st.button("开始检测", type="primary", use_container_width=True)
+    with rr:
+        if btn and img_file is not None:
+            image = Image.open(img_file).convert("RGB")
+            with st.spinner("模型检测中…"):
+                ann, cnt, counts, alert, dets = run_detect(image, conf_img, iou_img)
+            st.image(ann, caption="带框检测结果", use_container_width=True)
+            if alert is not None:
+                ui.alert_bar(alert["code"], alert["title"], alert["advice"], alert["color"])
+            if cnt > 0:
+                st.markdown("**各类别数量：** " + "　".join(f"{k} × {v}" for k, v in counts.items()))
+                if st.button("📝 生成研判简报", type="primary", key="brief_btn"):
+                    with st.spinner("AI 撰写中…"):
+                        prompt = (f"你是一个应急指挥部的参谋。刚才无人机回传了一张灾害现场照片，"
+                                  f"AI视觉系统检测出以下目标：{counts}（共计 {cnt} 个险情目标）。"
+                                  "请据此撰写一份《现场灾情初步研判简报》，包含：1.现场概况 2.潜在风险 "
+                                  "3.救援处置建议。200字左右，专业应急术语。")
+                        try:
+                            _gk = st.session_state.get("guest_api_key", "")
+                            _cli = (OpenAI(api_key=_gk, base_url=_secret("BASE_URL", "https://api.deepseek.com"))
+                                    if _gk else client)
+                            if _cli is None:
+                                st.warning("⚠️ 未配置密钥。请到「智能问答」页顶部的「体验设置」填入你自己的 DeepSeek 密钥，即可生成 AI 简报；视觉检测本身不受影响。")
+                                st.stop()
+                            res = _cli.chat.completions.create(
+                                model=_secret("MODEL_NAME", "deepseek-chat"),
+                                messages=[{"role": "user", "content": prompt}], timeout=20)
+                            brief = res.choices[0].message.content
+                            st.info(brief)
+                            if _SERVICES_OK:
+                                svc_db.add_advice(brief, basis={"source": "险情检测-图片",
+                                                                "detections": counts, "count": cnt})
+                                st.success("✅ 已存入「AI建议与人工决策」，请前往审核。")
+                                _log_task("detection", {"conf": conf_img, "iou": iou_img},
+                                          {"counts": counts, "count": cnt, "alert": alert["title"]},
+                                          alert["advice"], version_key="yolo")
+                        except Exception as e:
+                            st.error(f"简报生成失败：{e}")
+            else:
+                st.warning("当前阈值下未检测到目标，请调低置信度阈值。")
+        elif btn and img_file is None:
+            st.error("请先上传图片！")
 
 # =============================================================================
 # 📷 摄像头
 # =============================================================================
 elif page == "摄像头":
     ui.header("实时摄像头检测",
-              "调用电脑摄像头，对当前画面做 YOLO 目标检测并给出告警。可在浏览器中抓拍，也可抓取本机摄像头一帧。",
+              "打开本页面会向浏览器申请摄像头权限，请点「允许」；画面出现后点击下方按钮拍照并检测。",
               _badges_for_page())
 
-    # 显式摄像头开关：关闭时不渲染 st.camera_input，页面就不会一进来就弹权限请求
-    if "cam_live_on" not in st.session_state:
-        st.session_state.cam_live_on = False
-    _sw_l, _sw_r = st.columns([1, 3])
-    with _sw_l:
-        if not st.session_state.cam_live_on:
-            if st.button("📷 开启摄像头", type="primary", use_container_width=True, key="cam_live_on_btn"):
-                st.session_state.cam_live_on = True
-                st.rerun()
-        else:
-            if st.button("⏹ 关闭摄像头", use_container_width=True, key="cam_live_off_btn"):
-                st.session_state.cam_live_on = False
-                st.session_state.pop("cam_frame", None)
-                st.rerun()
-    with _sw_r:
-        st.caption("摄像头默认关闭，点「开启」后才会申请浏览器权限；用完请点「关闭」释放设备。"
-                   if not st.session_state.cam_live_on
-                   else "摄像头已开启。浏览器可能首次弹出权限请求，请点「允许」；用完记得关闭。")
-
-    if not st.session_state.cam_live_on:
-        st.info("📷 摄像头处于关闭状态。点击上方「开启摄像头」后再抓拍检测——这样不会一进页面就弹出权限请求。")
-    elif not _SERVICES_OK:
+    if not _SERVICES_OK:
         st.error(f"服务层未加载：{_SERVICES_ERR}")
     else:
         try:
@@ -943,38 +799,17 @@ elif page == "摄像头":
                 ui.badge(("灾害模型：" if bundle.is_disaster else "通用模型：") + bundle.status_text(),
                          "ok" if bundle.can_detect_disaster else "warn")
 
-            with st.expander("⚙️ 检测参数（置信度 / IOU 说明）", expanded=True):
-                st.caption("**置信度阈值**：模型判定目标'有多像'的把握门槛，越低越灵敏、误报越多（如把浓烟当火焰），推荐 0.25~0.40。"
-                           "**IOU 阈值**：两个框重叠多少算同一个目标、用于去重复框，一般保持默认 0.45。")
-                conf_rt = st.slider("置信度阈值 —— 目标'有多像'才算数", 0.01, 0.99, 0.25, 0.01,
-                                    key="cam_conf", help="把握程度门槛。低→灵敏误报多，高→严格易漏检。推荐 0.25~0.40。")
-                st.caption(f"📌 当前 {conf_rt:.2f}：把握超过 {conf_rt*100:.0f}% 才画框。推荐 0.25~0.40。")
-                iou_rt = st.slider("IOU 阈值 —— 重叠框合并严格程度", 0.01, 0.99, 0.45, 0.01,
-                                   key="cam_iou", help="两个框重叠多少算同一个，用于去重复框。一般保持默认。")
-                st.caption(f"📌 当前 {iou_rt:.2f}：重叠超 {iou_rt*100:.0f}% 合并为一个框。一般保持默认 0.45。")
+            # 一进页面就渲染 st.camera_input：浏览器随即弹出权限请求，允许后即可看到自己的画面
+            shot = st.camera_input("📷 摄像头画面（首次请点浏览器弹出的「允许」）", key="cam_shot")
 
-            col_cam, col_show = st.columns([1, 1.4])
-            with col_cam:
-                ui.section("方式一：浏览器抓拍", "📸")
-                shot = st.camera_input("点击拍照，立即检测", key="cam_shot")
-                st.markdown("---")
-                ui.section("方式二：抓取本机摄像头一帧", "🖥️")
-                if st.button("抓取一帧", use_container_width=True):
-                    img, err = svc_camera.grab_frame(0)
-                    if err:
-                        st.error(f"摄像头不可用：{err}")
-                    else:
-                        st.session_state["cam_frame"] = img
-                        st.success("已抓取一帧")
-                        st.image(img, caption="摄像头画面", use_container_width=True)
-            with col_show:
-                frame = None
-                if shot is not None:
-                    frame = np.array(Image.open(shot).convert("RGB"))
-                elif st.session_state.get("cam_frame") is not None:
-                    frame = st.session_state["cam_frame"]
+            conf_rt = st.slider("置信度阈值（越低越灵敏，越容易出框）", 0.01, 0.99, 0.15, 0.01,
+                                key="cam_conf", help="把握程度门槛。低→灵敏、更容易出框；高→严格、容易漏检。")
+            iou_rt = st.slider("IOU 阈值（重叠框合并，一般保持 0.45）", 0.01, 0.99, 0.45, 0.01,
+                               key="cam_iou", help="两个框重叠多少算同一个目标，用于去重复框。")
 
-                if frame is not None and bundle is not None:
+            if shot is not None:
+                frame = np.array(Image.open(shot).convert("RGB"))
+                if bundle is not None:
                     with st.spinner("检测中…"):
                         annotated, dets, counts, alert = svc_camera.detect_frame(
                             frame, bundle, conf=conf_rt, iou=iou_rt, device=device)
@@ -986,7 +821,9 @@ elif page == "摄像头":
                               {"counts": counts, "alert": alert["title"]}, alert["advice"],
                               version_key="yolo")
                 else:
-                    ui.empty_state("等待摄像头画面…", "📷")
+                    st.error("检测模型未加载，无法检测。")
+            else:
+                st.info("📷 请在上方允许摄像头权限并拍照，画面会显示在这里。")
         except Exception as e:
             st.error(f"摄像头检测初始化失败：{e}")
 
@@ -1379,23 +1216,12 @@ elif page == "模型库":
 
         st.markdown("")
         ui.section("维护", "🛠️")
-        c1, c2 = st.columns(2)
-        with c1:
-            if st.button("🔄 刷新权重文件状态", use_container_width=True):
-                try:
-                    n = svc_reg.refresh_files()
-                    st.success(f"已刷新 {n} 条模型版本信息，请刷新页面查看。")
-                except Exception as e:
-                    st.error(f"刷新失败：{e}")
-        with c2:
-            if st.button("▶️ 训练并保存逻辑回归", use_container_width=True, type="primary"):
-                try:
-                    d = svc_regression.load_urban_data()
-                    m, met, _ = svc_regression.train_logistic_regression(d)
-                    path = svc_reg.save_logistic_model(m, met)
-                    st.success(f"已保存：{path}　准确率 {met['accuracy']:.3f}　F1 {met['f1']:.3f}")
-                except Exception as e:
-                    st.error(f"训练失败：{e}")
+        if st.button("🔄 刷新权重文件状态", use_container_width=True):
+            try:
+                n = svc_reg.refresh_files()
+                st.success(f"已刷新 {n} 条模型版本信息，请刷新页面查看。")
+            except Exception as e:
+                st.error(f"刷新失败：{e}")
 
 
 # =============================================================================
