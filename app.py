@@ -912,7 +912,28 @@ elif page == "摄像头":
               "调用电脑摄像头，对当前画面做 YOLO 目标检测并给出告警。可在浏览器中抓拍，也可抓取本机摄像头一帧。",
               _badges_for_page())
 
-    if not _SERVICES_OK:
+    # 显式摄像头开关：关闭时不渲染 st.camera_input，页面就不会一进来就弹权限请求
+    if "cam_live_on" not in st.session_state:
+        st.session_state.cam_live_on = False
+    _sw_l, _sw_r = st.columns([1, 3])
+    with _sw_l:
+        if not st.session_state.cam_live_on:
+            if st.button("📷 开启摄像头", type="primary", use_container_width=True, key="cam_live_on_btn"):
+                st.session_state.cam_live_on = True
+                st.rerun()
+        else:
+            if st.button("⏹ 关闭摄像头", use_container_width=True, key="cam_live_off_btn"):
+                st.session_state.cam_live_on = False
+                st.session_state.pop("cam_frame", None)
+                st.rerun()
+    with _sw_r:
+        st.caption("摄像头默认关闭，点「开启」后才会申请浏览器权限；用完请点「关闭」释放设备。"
+                   if not st.session_state.cam_live_on
+                   else "摄像头已开启。浏览器可能首次弹出权限请求，请点「允许」；用完记得关闭。")
+
+    if not st.session_state.cam_live_on:
+        st.info("📷 摄像头处于关闭状态。点击上方「开启摄像头」后再抓拍检测——这样不会一进页面就弹出权限请求。")
+    elif not _SERVICES_OK:
         st.error(f"服务层未加载：{_SERVICES_ERR}")
     else:
         try:
@@ -1210,19 +1231,54 @@ elif page == "AI辅助研判":
 
         st.markdown("")
         ui.section("② 手动添加一条 AI 建议", "📝")
+        st.caption("先写下你的要点或依据，点「让 AI 润色成正式建议」即可由 DeepSeek 扩写成规范研判表述；"
+                   "AI 只是帮你把话写专业，数值与结论以你填写的为准。也可不调用 AI，直接保存。")
         with st.form("advice_form"):
-            advice_text = st.text_area("建议内容", height=130,
-                                       placeholder="可让 AI 生成，也可手动填写研判建议…")
+            advice_text = st.text_area("建议内容（草稿）", height=130,
+                                       value=st.session_state.get("advice_draft", ""),
+                                       placeholder="写下要点，例如：现场发现烟雾，建议无人机抵近核实…")
             basis = st.text_input("依据（模型输出/数据来源/规则）", placeholder="例如：YOLO 检测到 2 处烟雾，置信度 0.77")
             unc = st.text_input("不确定性说明（可选）")
-            if st.form_submit_button("保存建议", type="primary"):
-                if advice_text.strip():
-                    aid = svc_db.add_advice(advice_text.strip(),
-                                            basis={"text": basis} if basis else None,
-                                            uncertainty=unc)
-                    st.success(f"建议已保存（{aid}）")
+            c_ai, c_save = st.columns([1, 1])
+            with c_ai:
+                gen_click = st.form_submit_button("✨ 让 AI 润色成正式建议")
+            with c_save:
+                save_click = st.form_submit_button("💾 保存建议", type="primary")
+
+        if gen_click:
+            if not advice_text.strip() and not basis.strip():
+                st.warning("请先填写「建议内容」或「依据」，AI 才有素材可润色。")
+            elif not svc_chat.is_configured():
+                st.error("未配置密钥，无法调用 AI 润色。请到「智能问答」页顶部的「体验设置」填入你自己的 DeepSeek 密钥（sk- 开头），即可解锁；"
+                         "不配置也能直接点「保存建议」手动录入。")
+            else:
+                with st.spinner("AI 正在润色…"):
+                    _ctx = (f"【研判要点（只读，不得改动数值）】\n"
+                            f"要点：{advice_text}\n依据：{basis}\n不确定性：{unc}\n")
+                    _sys = ("你是应急管理辅助研判助手。把用户给的要点润色成一段规范的《现场研判建议》："
+                            "语气专业、简洁，分「现场概况/风险点/建议动作」三层；严格保留用户给出的数值和事实，"
+                            "不得编造或改动；明确不确定性；不得下达强制疏散/报警/调度指令。只输出建议正文。")
+                    _ans, _status = svc_chat.chat_complete(
+                        [{"role": "user", "content": "请把上述要点润色成正式研判建议。"}],
+                        system_prompt=_sys, extra_context=_ctx, timeout=60)
+                if _status == "success":
+                    st.session_state["advice_draft"] = _ans
+                    st.success("✅ AI 已润色，内容已填入上方文本框，确认无误后点「保存建议」。")
+                    st.markdown(_ans)
+                    st.rerun()
                 else:
-                    st.warning("请填写建议内容")
+                    st.error(f"AI 润色失败（{_status}），草稿未改动，可直接手动保存。")
+
+        if save_click:
+            if advice_text.strip():
+                aid = svc_db.add_advice(advice_text.strip(),
+                                        basis={"text": basis} if basis else None,
+                                        uncertainty=unc)
+                st.session_state.pop("advice_draft", None)
+                st.success(f"✅ 建议已保存（{aid}）。点下方按钮前往「人工审核决策」即可看到它并做采纳/修改/驳回。")
+                st.caption("如果看不到，说明它被筛选条件隐藏了——到「人工审核决策」页把状态筛选切到「待审核」即可。")
+            else:
+                st.warning("请填写建议内容")
 
         st.markdown("")
         if st.button("→ 前往「人工审核决策」处理这些建议", type="primary", key="goto_review"):
