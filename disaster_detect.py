@@ -282,11 +282,104 @@ def refine_by_color(image_rgb: np.ndarray, dets: list[dict], enabled: bool = Tru
         return dets
 
 
+# ---- 通用推理增强：多尺度切图 + 翻转 TTA + 分类 NMS--------------------------------
+# 目的：提升对任意火灾图的召回，而不是靠针对某一张图调阈值。
+#   1) 整图推理负责大目标（整片火场/大团浓烟）；
+#   2) 水平翻转 TTA 负责补回边缘或被遮挡的目标；
+#   3) 大图切图推理负责远处的小火点/小烟点（航拍图缩放到 640 后极易丢失）；
+#   4) 按类别分别做 NMS 去重，避免火焰与烟雾这类天然重叠的目标互相误抑制。
+# 这套流程与具体图片无关，对任意输入都一视同仁。
+
+def _box_iou(a: list[int], b: list[int]) -> float:
+    x1, y1 = max(a[0], b[0]), max(a[1], b[1])
+    x2, y2 = min(a[2], b[2]), min(a[3], b[3])
+    if x2 <= x1 or y2 <= y1:
+        return 0.0
+    inter = (x2 - x1) * (y2 - y1)
+    area_a = max(0, a[2] - a[0]) * max(0, a[3] - a[1])
+    area_b = max(0, b[2] - b[0]) * max(0, b[3] - b[1])
+    return inter / max(1e-6, area_a + area_b - inter)
+
+
+def _nms_dets(dets: list[dict], thr: float = 0.5) -> list[dict]:
+    """按类别分组做 NMS：不同类别互不抑制（火焰/烟雾常重叠）。"""
+    out: list[dict] = []
+    grouped: dict[str, list[dict]] = {}
+    for d in dets:
+        grouped.setdefault(d.get("cls", ""), []).append(d)
+    for group in grouped.values():
+        group.sort(key=lambda d: float(d.get("conf", 0.0)), reverse=True)
+        keep: list[dict] = []
+        for d in group:
+            if not any(_box_iou(d["xyxy"], k["xyxy"]) > thr for k in keep):
+                keep.append(d)
+        out.extend(keep)
+    return out
+
+
+def _infer_once(bundle: ModelBundle, img_bgr: np.ndarray, allowed: list[int] | None,
+                conf: float, iou: float, imgsz: int, device: str | None,
+                offset: tuple[int, int] = (0, 0), flip: bool = False,
+                class_conf_overrides: dict[str, float] | None = None) -> list[dict]:
+    """执行单次推理；flip=True 时水平翻转，并把框映射回原图坐标系。"""
+    src = img_bgr[:, ::-1] if flip else img_bgr
+    h, w = img_bgr.shape[:2]
+    kwargs = dict(source=src, conf=float(conf), iou=float(iou), imgsz=int(imgsz), verbose=False)
+    if device:
+        kwargs["device"] = device
+    if allowed is not None:
+        kwargs["classes"] = allowed
+
+    results = bundle.model.predict(**kwargs)
+    r = results[0]
+    out: list[dict] = []
+    for box in r.boxes:
+        cls_id = int(box.cls[0])
+        score = float(box.conf[0])
+        name = str(bundle.names.get(cls_id, cls_id))
+        if class_conf_overrides and name in class_conf_overrides:
+            if score < float(class_conf_overrides[name]):
+                continue
+        x1, y1, x2, y2 = [int(v) for v in box.xyxy[0].tolist()]
+        if flip:                       # 翻转推理的框映射回原图
+            x1, x2 = w - x2, w - x1
+        x1, x2 = x1 + offset[0], x2 + offset[0]
+        y1, y2 = y1 + offset[1], y2 + offset[1]
+        meta = CLASS_META.get(name, {})
+        out.append({
+            "cls": name,
+            "cn": meta.get("cn", name),
+            "conf": score,
+            "xyxy": [x1, y1, x2, y2],
+        })
+    return out
+
+
+def _tile_offsets(h: int, w: int, tile: int = 640, max_tiles: int = 16) -> list[tuple[int, int]]:
+    """生成覆盖整图的滑窗偏移（右/下边界对齐），自动放大步长以控制计算量。"""
+    for stride in (480, 600, 720, 840, 960):
+        if w <= tile:
+            xs = [0]
+        else:
+            xs = list(range(0, w - tile + 1, stride))
+            if xs[-1] != w - tile:
+                xs.append(w - tile)
+        if h <= tile:
+            ys = [0]
+        else:
+            ys = list(range(0, h - tile + 1, stride))
+            if ys[-1] != h - tile:
+                ys.append(h - tile)
+        if len(xs) * len(ys) <= max_tiles:
+            break
+    return [(x, y) for y in ys for x in xs]
+
+
 def predict_boxes(bundle: ModelBundle, image_rgb: np.ndarray, conf: float = 0.25, iou: float = 0.45,
                   imgsz: int = 640, device: str | None = None, keep_coco: bool = False,
                   class_conf_overrides: dict[str, float] | None = None) -> list[dict]:
     """
-    执行一次检测，返回标准化的检测结果列表（dict）。
+    执行一次检测（整图 + 翻转TTA + 大图切图），返回标准化检测结果列表。
 
     每个 dict 结构：
         {"cls": 名称, "cn": 中文名, "conf": 置信度, "xyxy": [x1,y1,x2,y2]}
@@ -295,36 +388,29 @@ def predict_boxes(bundle: ModelBundle, image_rgb: np.ndarray, conf: float = 0.25
     allowed = bundle.allowed_class_ids(keep_coco=keep_coco)
     if allowed == []:
         return []
-
-    kwargs = dict(source=img_bgr, conf=float(conf), iou=float(iou), imgsz=int(imgsz), verbose=False)
-    if device:
-        kwargs["device"] = device
-    if allowed is not None:
-        kwargs["classes"] = allowed
-
-    results = bundle.model.predict(**kwargs)
-    r = results[0]
+    h, w = img_bgr.shape[:2]
 
     dets: list[dict] = []
-    for box in r.boxes:
-        cls_id = int(box.cls[0])
-        score = float(box.conf[0])
-        name = str(bundle.names.get(cls_id, cls_id))
-
-        # 单类阈值二次过滤（烟雾阈值可单独调低以提升召回）
-        if class_conf_overrides and name in class_conf_overrides:
-            if score < float(class_conf_overrides[name]):
+    # 1) 整图：大目标
+    dets += _infer_once(bundle, img_bgr, allowed, conf, iou, imgsz, device,
+                        class_conf_overrides=class_conf_overrides)
+    # 2) 翻转 TTA：补边缘/侧向漏检
+    dets += _infer_once(bundle, img_bgr, allowed, conf, iou, imgsz, device,
+                        flip=True, class_conf_overrides=class_conf_overrides)
+    # 3) 大图切图：远处小火点/小烟点
+    if max(h, w) > 1152:
+        tile = 640
+        for ox, oy in _tile_offsets(h, w, tile=tile):
+            ox2, oy2 = min(ox + tile, w), min(oy + tile, h)
+            crop = img_bgr[oy:oy2, ox:ox2]
+            if crop.shape[0] < 160 or crop.shape[1] < 160:
                 continue
+            dets += _infer_once(bundle, crop, allowed, conf, iou, imgsz, device,
+                                offset=(ox, oy), class_conf_overrides=class_conf_overrides)
 
-        meta = CLASS_META.get(name, {})
-        dets.append({
-            "cls": name,
-            "cn": meta.get("cn", name),
-            "conf": score,
-            "xyxy": [int(v) for v in box.xyxy[0].tolist()],
-        })
-
-    # 颜色二次判别：纠正"浓烟被当成车辆""明火漏检"等误判
+    # 4) 分类 NMS 去重
+    dets = _nms_dets(dets, thr=max(0.45, min(0.6, float(iou))))
+    # 5) 颜色二次判别：纠正"浓烟被当成车辆"等误判（对任意图同规则）
     dets = refine_by_color(image_rgb, dets, enabled=True)
     return dets
 
