@@ -64,7 +64,7 @@ try:
     import importlib
     # Streamlit 云端进程可能缓存了旧版检测模块（只重跑脚本、不重启进程），
     # 导致算法改动不生效。发现版本不匹配时强制重载磁盘上的最新版。
-    if getattr(dd, "ENGINE_VERSION", "") != "v7.3.4-recall":
+    if getattr(dd, "ENGINE_VERSION", "") != "v7.3.5-simple":
         dd = importlib.reload(dd)
 except Exception:
     dd = None
@@ -753,35 +753,6 @@ elif page == "险情检测":
             st.image(ann, caption="带框检测结果", use_container_width=True)
             if alert is not None:
                 ui.alert_bar(alert["code"], alert["title"], alert["advice"], alert["color"])
-            if cnt > 0:
-                st.markdown("**各类别数量：** " + "　".join(f"{k} × {v}" for k, v in counts.items()))
-                if st.button("📝 生成研判简报", type="primary", key="brief_btn"):
-                    with st.spinner("AI 撰写中…"):
-                        prompt = (f"你是一个应急指挥部的参谋。刚才无人机回传了一张灾害现场照片，"
-                                  f"AI视觉系统检测出以下目标：{counts}（共计 {cnt} 个险情目标）。"
-                                  "请据此撰写一份《现场灾情初步研判简报》，包含：1.现场概况 2.潜在风险 "
-                                  "3.救援处置建议。200字左右，专业应急术语。")
-                        try:
-                            _gk = st.session_state.get("guest_api_key", "")
-                            _cli = (OpenAI(api_key=_gk, base_url=_secret("BASE_URL", "https://api.deepseek.com"))
-                                    if _gk else client)
-                            if _cli is None:
-                                st.warning("⚠️ 未配置密钥。请到「智能问答」页顶部的「体验设置」填入你自己的 DeepSeek 密钥，即可生成 AI 简报；视觉检测本身不受影响。")
-                                st.stop()
-                            res = _cli.chat.completions.create(
-                                model=_secret("MODEL_NAME", "deepseek-chat"),
-                                messages=[{"role": "user", "content": prompt}], timeout=20)
-                            brief = res.choices[0].message.content
-                            st.info(brief)
-                            if _SERVICES_OK:
-                                svc_db.add_advice(brief, basis={"source": "险情检测-图片",
-                                                                "detections": counts, "count": cnt})
-                                st.success("✅ 已存入「AI建议与人工决策」，请前往审核。")
-                                _log_task("detection", {"conf": conf_img, "iou": iou_img},
-                                          {"counts": counts, "count": cnt, "alert": alert["title"]},
-                                          alert["advice"], version_key="yolo")
-                        except Exception as e:
-                            st.error(f"简报生成失败：{e}")
             else:
                 st.warning("当前阈值下未检测到目标，请调低置信度阈值。")
         elif btn and img_file is None:
@@ -844,8 +815,6 @@ elif page == "摄像头":
                             frame, bundle, conf=conf_rt, iou=iou_rt, device=device)
                     st.image(annotated, caption="带框检测结果", use_container_width=True)
                     ui.alert_bar(alert["code"], alert["title"], alert["advice"], alert["color"])
-                    if counts:
-                        st.markdown("**检测明细：** " + "　".join(f"{k}×{v}" for k, v in counts.items()))
                     _log_task("detection", {"conf": conf_rt, "iou": iou_rt, "source": "camera"},
                               {"counts": counts, "alert": alert["title"]}, alert["advice"],
                               version_key="yolo")

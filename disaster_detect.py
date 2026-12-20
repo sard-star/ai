@@ -40,7 +40,7 @@ import threading
 from typing import Any
 
 # 引擎版本标记（供界面显示，用于确认线上加载的是哪一版算法）
-ENGINE_VERSION = "v7.3.4-recall"
+ENGINE_VERSION = "v7.3.5-simple"
 
 import numpy as np
 import cv2
@@ -576,19 +576,22 @@ def build_alert(dets: list[dict], counts: dict[str, int] | None = None) -> dict:
     person = counts.get("人员", 0)
     vehicles = (counts.get("大型车辆", 0) + counts.get("小型车辆", 0) + counts.get("两轮车", 0))
 
+    # 只陈述检测到的事实，不再按框数编造"前兆/建议"等描述（极简、不夸大）
     if fire > 0:
         code, title, advice, color = ALERT_LEVELS[0]
-        advice = f"检测到 {fire} 处明火。{advice}：建议立即上报指挥中心、疏散周边人员并联系消防力量。"
+        advice = f"检测到 {fire} 处明火"
     elif smoke > 0:
         code, title, advice, color = ALERT_LEVELS[1]
-        advice = f"检测到 {smoke} 处烟雾。{advice}：建议就近无人机抵近侦察确认真实火情。"
+        advice = f"检测到 {smoke} 处烟雾"
     elif person > 0:
         code, title, advice, color = ALERT_LEVELS[2]
-        advice = f"检测到 {person} 名人员。{advice}：建议核实人员身份与是否处于危险区域。"
+        advice = f"检测到 {person} 名人员"
     elif vehicles > 0:
         code, title, advice, color = ALERT_LEVELS[3]
+        advice = f"检测到 {vehicles} 辆车"
     else:
         code, title, advice, color = ALERT_LEVELS[4]
+        advice = ""
 
     summary_parts = []
     for key in ["火焰", "烟雾", "人员", "大型车辆", "小型车辆", "两轮车"]:
