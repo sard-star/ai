@@ -786,7 +786,7 @@ elif page == "险情检测":
 # =============================================================================
 elif page == "摄像头":
     ui.header("实时摄像头检测",
-              "打开本页面会向浏览器申请摄像头权限，请点「允许」；画面出现后点击下方按钮拍照并检测。",
+              "点「开启摄像头」后浏览器才会弹出授权请求，点「允许」即可拍照检测；没摄像头可上传照片。",
               _badges_for_page())
 
     if not _SERVICES_OK:
@@ -799,11 +799,22 @@ elif page == "摄像头":
                 ui.badge(("灾害模型：" if bundle.is_disaster else "通用模型：") + bundle.status_text(),
                          "ok" if bundle.can_detect_disaster else "warn")
 
-            st.caption("没弹出授权？点地址栏左侧摄像头图标选「允许」；若之前点了「禁止」，"
-                       "点地址栏锁形图标 → 网站设置 → 摄像头改为「允许」，再刷新页面。")
-
-            # 一进页面就渲染 st.camera_input：浏览器随即弹出权限请求，允许后即可看到自己的画面
-            shot = st.camera_input("📷 摄像头画面（首次请点浏览器弹出的「允许」）", key="cam_shot")
+            # Chromium（Edge/Chrome）要求摄像头授权必须由用户点击触发：
+            # 页面加载时自动请求会被静默拦截，所以把组件挂载放到按钮点击之后。
+            shot = None
+            if "cam_live_on" not in st.session_state:
+                st.session_state.cam_live_on = False
+            if not st.session_state["cam_live_on"]:
+                if st.button("📷 开启摄像头", key="cam_start", use_container_width=True):
+                    st.session_state["cam_live_on"] = True
+                    st.rerun()
+            else:
+                if st.button("关闭摄像头", key="cam_stop", use_container_width=True):
+                    st.session_state["cam_live_on"] = False
+                    st.rerun()
+                st.caption("没弹出授权？点地址栏左侧摄像头图标选「允许」；若之前点了「禁止」，"
+                           "点地址栏锁形图标 → 网站设置 → 摄像头改为「允许」，再刷新页面。")
+                shot = st.camera_input("📷 摄像头画面（点「允许」后即可看到自己）", key="cam_shot")
 
             conf_rt = st.slider("置信度阈值（越低越灵敏，越容易出框）", 0.01, 0.99, 0.15, 0.01,
                                 key="cam_conf", help="把握程度门槛。低→灵敏、更容易出框；高→严格、容易漏检。")
