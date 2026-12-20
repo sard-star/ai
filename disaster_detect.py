@@ -405,8 +405,9 @@ def predict_boxes(bundle: ModelBundle, image_rgb: np.ndarray, conf: float = 0.25
     # 1) 整图：大目标
     dets += _infer_once(bundle, img_bgr, allowed, conf, iou, imgsz, device,
                         class_conf_overrides=eff_overrides)
-    # 2) 翻转 TTA：补边缘/侧向漏检
-    dets += _infer_once(bundle, img_bgr, allowed, conf, iou, imgsz, device,
+    # 2) 翻转 TTA：只补火/烟。人/车维持原始整图单次推理的行为，
+    #    避免翻转后在航拍图里凭空冒出"人员/车辆"误报。
+    dets += _infer_once(bundle, img_bgr, tile_allowed, conf, iou, imgsz, device,
                         flip=True, class_conf_overrides=eff_overrides)
     # 3) 大图切图：远处小火点/小烟点（仅火/烟类别）
     if max(h, w) > 1152:
