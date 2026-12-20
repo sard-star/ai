@@ -736,6 +736,14 @@ elif page == "险情检测":
             counts[n] = counts.get(n, 0) + 1
         return img, len(r.boxes), counts, None, []
 
+    # 示例图片库：收录识别效果稳定的案例，点击缩略图即可直接检测
+    EXAMPLE_IMGS = [
+        ("森林火灾航拍", "assets/examples/forest_fire.jpg"),
+        ("建筑火灾近景", "assets/examples/building_fire.jpg"),
+        ("城市浓烟", "assets/examples/city_smoke.jpg"),
+        ("夜间山火", "assets/examples/night_wildfire.jpg"),
+    ]
+
     cc, rr = st.columns([1, 1.5])
     with cc:
         img_file = st.file_uploader("上传现场图片", type=["jpg", "jpeg", "png"], key="det_img")
@@ -745,18 +753,35 @@ elif page == "险情检测":
         iou_img = st.slider("IOU 阈值（重叠框合并，一般保持 0.45）", 0.01, 0.99, 0.45, 0.01,
                             key="det_iou_img", help="两个框重叠多少算同一个目标，用于去重复框。")
         btn = st.button("开始检测", type="primary", use_container_width=True)
+
+        chosen_demo, chosen_label = None, ""
+        with st.expander("🖼️ 示例图片库（点图片直接检测）", expanded=True):
+            st.caption("以下案例识别效果稳定，点缩略图即可查看检测效果。")
+            dcols = st.columns(2)
+            for idx, (label, rel) in enumerate(EXAMPLE_IMGS):
+                with dcols[idx % 2]:
+                    if os.path.isfile(rel):
+                        st.image(rel, use_container_width=True)
+                        if st.button(label, key=f"demo_{idx}", use_container_width=True):
+                            chosen_demo, chosen_label = rel, label
     with rr:
-        if btn and img_file is not None:
-            image = Image.open(img_file).convert("RGB")
+        use_img, use_label = None, ""
+        if chosen_demo:
+            use_img, use_label = chosen_demo, chosen_label
+        elif btn and img_file is not None:
+            use_img, use_label = img_file, "上传图片"
+
+        if use_img is not None:
+            image = Image.open(use_img).convert("RGB")
             with st.spinner("模型检测中…"):
                 ann, cnt, counts, alert, dets = run_detect(image, conf_img, iou_img)
-            st.image(ann, caption="带框检测结果", use_container_width=True)
+            st.image(ann, caption=f"带框检测结果 · {use_label}", use_container_width=True)
             if alert is not None:
                 ui.alert_bar(alert["code"], alert["title"], alert["advice"], alert["color"])
             else:
                 st.warning("当前阈值下未检测到目标，请调低置信度阈值。")
         elif btn and img_file is None:
-            st.error("请先上传图片！")
+            st.error("请先上传图片，或点击左侧示例图片。")
 
 # =============================================================================
 # 📷 摄像头
