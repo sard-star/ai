@@ -64,7 +64,7 @@ try:
     import importlib
     # Streamlit 云端进程可能缓存了旧版检测模块（只重跑脚本、不重启进程），
     # 导致算法改动不生效。发现版本不匹配时强制重载磁盘上的最新版。
-    if getattr(dd, "ENGINE_VERSION", "") != "v7.3.3-restricted":
+    if getattr(dd, "ENGINE_VERSION", "") != "v7.3.4-recall":
         dd = importlib.reload(dd)
 except Exception:
     dd = None
