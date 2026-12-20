@@ -39,6 +39,9 @@ import time
 import threading
 from typing import Any
 
+# 引擎版本标记（供界面显示，用于确认线上加载的是哪一版算法）
+ENGINE_VERSION = "v7.3.3-restricted"
+
 import numpy as np
 import cv2
 

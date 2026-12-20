@@ -703,7 +703,7 @@ elif page == "险情检测":
     ui.header("险情目标检测",
               "上传现场图片，YOLO 自动识别火焰 / 烟雾 / 人员 / 各类车辆，并给出告警研判。",
               _badges_for_page())
-    st.caption("检测引擎 v7.3｜多尺度切图 + 翻转增强")
+    st.caption(f"检测引擎 {getattr(dd, 'ENGINE_VERSION', '?') if dd else '?'}｜多尺度切图 + 翻转增强")
 
     try:
         bundle = dd.load_detector() if dd is not None else None
