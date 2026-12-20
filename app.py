@@ -799,6 +799,9 @@ elif page == "摄像头":
                 ui.badge(("灾害模型：" if bundle.is_disaster else "通用模型：") + bundle.status_text(),
                          "ok" if bundle.can_detect_disaster else "warn")
 
+            st.caption("没弹出授权？点地址栏左侧摄像头图标选「允许」；若之前点了「禁止」，"
+                       "点地址栏锁形图标 → 网站设置 → 摄像头改为「允许」，再刷新页面。")
+
             # 一进页面就渲染 st.camera_input：浏览器随即弹出权限请求，允许后即可看到自己的画面
             shot = st.camera_input("📷 摄像头画面（首次请点浏览器弹出的「允许」）", key="cam_shot")
 
@@ -807,8 +810,17 @@ elif page == "摄像头":
             iou_rt = st.slider("IOU 阈值（重叠框合并，一般保持 0.45）", 0.01, 0.99, 0.45, 0.01,
                                key="cam_iou", help="两个框重叠多少算同一个目标，用于去重复框。")
 
+            frame = None
             if shot is not None:
                 frame = np.array(Image.open(shot).convert("RGB"))
+            else:
+                # 摄像头权限被拒 / 设备不可用时，上传现场照片也能完成检测
+                with st.expander("📁 摄像头用不了？上传一张现场照片也能检测", expanded=False):
+                    up = st.file_uploader("选择现场照片", type=["jpg", "jpeg", "png"], key="cam_fallback")
+                    if up is not None:
+                        frame = np.array(Image.open(up).convert("RGB"))
+
+            if frame is not None:
                 if bundle is not None:
                     with st.spinner("检测中…"):
                         annotated, dets, counts, alert = svc_camera.detect_frame(
