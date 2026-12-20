@@ -667,15 +667,33 @@ elif page == "图像分类":
     if model_cls is None:
         st.error("未找到模型文件 `best_resnet_disaster.pth`。")
     else:
+        # 示例图片库：洪涝场景案例，点击直接分类
+        CLS_EXAMPLES = [
+            ("洪涝案例一", "assets/examples/flood_sample_1.jpg"),
+            ("洪涝案例二", "assets/examples/flood_sample_2.jpg"),
+        ]
+
         col_img, col_res = st.columns([1, 1.2])
         with col_img:
             up = st.file_uploader("上传 JPG / PNG", type=["jpg", "jpeg", "png"], key="cnn_upload")
-            if up is not None:
-                image = Image.open(up).convert("RGB")
-                st.image(image, caption="已上传图像", use_container_width=True)
+            chosen_cls, chosen_cls_label = None, ""
+            with st.expander("🖼️ 示例图片库（点图片直接分类）", expanded=True):
+                st.caption("以下为洪涝现场案例，点缩略图即可查看分类结果。")
+                ccols = st.columns(2)
+                for idx, (label, rel) in enumerate(CLS_EXAMPLES):
+                    with ccols[idx % 2]:
+                        if os.path.isfile(rel):
+                            st.image(rel, use_container_width=True)
+                            if st.button(label, key=f"cls_demo_{idx}", use_container_width=True):
+                                chosen_cls, chosen_cls_label = rel, label
+            img_src = chosen_cls if chosen_cls else up
+            if img_src is not None:
+                image = Image.open(img_src).convert("RGB")
+                st.image(image, caption=f"当前图像 · {chosen_cls_label if chosen_cls else '已上传'}",
+                         use_container_width=True)
         with col_res:
-            if up is None:
-                ui.empty_state("请在左侧上传待核查的现场照片。", "🖼️")
+            if img_src is None:
+                ui.empty_state("请在左侧上传待核查的现场照片，或点击示例图片。", "🖼️")
             else:
                 with st.spinner("模型推理中…"):
                     tf = transforms.Compose([
@@ -695,7 +713,8 @@ elif page == "图像分类":
                 else:
                     ui.alert_bar("LOW", "研判结论：未发现明显险情",
                                  f"判定类别：non-flooded（正常场景）　模型置信度：{conf:.2f}%", "#16a34a")
-                _log_task("classification", {"source": "upload"},
+                _log_task("classification",
+                          {"source": "example" if chosen_cls else "upload"},
                           {"label": "flooded" if is_flooded else "non-flooded", "conf": float(conf)},
                           f"图像分类：{'flooded' if is_flooded else 'non-flooded'} {conf:.2f}%",
                           version_key="resnet18")
