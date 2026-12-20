@@ -390,14 +390,25 @@ def predict_boxes(bundle: ModelBundle, image_rgb: np.ndarray, conf: float = 0.25
         return []
     h, w = img_bgr.shape[:2]
 
+    # 人/车类宁缺毋滥：航拍图里远处小色块极易被误判成人/车，抬高门槛。
+    # 火焰/烟雾仍用用户设定的低阈值，保证召回。
+    eff_overrides: dict[str, float] = {"person": 0.35, "large vehicle": 0.35,
+                                       "small vehicle": 0.35, "two-wheeler": 0.35}
+    if class_conf_overrides:
+        eff_overrides.update(class_conf_overrides)
+
+    # 切图只找火/烟：避免把航拍小色块当成"人/车"批量误报。
+    fs_ids = [int(i) for i, n in bundle.names.items() if n in ("fire", "smoke")]
+    tile_allowed = fs_ids if fs_ids else allowed
+
     dets: list[dict] = []
     # 1) 整图：大目标
     dets += _infer_once(bundle, img_bgr, allowed, conf, iou, imgsz, device,
-                        class_conf_overrides=class_conf_overrides)
+                        class_conf_overrides=eff_overrides)
     # 2) 翻转 TTA：补边缘/侧向漏检
     dets += _infer_once(bundle, img_bgr, allowed, conf, iou, imgsz, device,
-                        flip=True, class_conf_overrides=class_conf_overrides)
-    # 3) 大图切图：远处小火点/小烟点
+                        flip=True, class_conf_overrides=eff_overrides)
+    # 3) 大图切图：远处小火点/小烟点（仅火/烟类别）
     if max(h, w) > 1152:
         tile = 640
         for ox, oy in _tile_offsets(h, w, tile=tile):
@@ -405,8 +416,8 @@ def predict_boxes(bundle: ModelBundle, image_rgb: np.ndarray, conf: float = 0.25
             crop = img_bgr[oy:oy2, ox:ox2]
             if crop.shape[0] < 160 or crop.shape[1] < 160:
                 continue
-            dets += _infer_once(bundle, crop, allowed, conf, iou, imgsz, device,
-                                offset=(ox, oy), class_conf_overrides=class_conf_overrides)
+            dets += _infer_once(bundle, crop, tile_allowed, conf, iou, imgsz, device,
+                                offset=(ox, oy), class_conf_overrides=eff_overrides)
 
     # 4) 分类 NMS 去重
     dets = _nms_dets(dets, thr=max(0.45, min(0.6, float(iou))))
